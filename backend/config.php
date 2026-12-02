@@ -16,9 +16,9 @@ const DB_SENHA = '';
 
 const TAXA_ENTREGA = 5.00;
 
-// Para demonstração: o status do pedido avança sozinho a cada N segundos.
-// Quando existir um painel da loja, basta colocar false e atualizar o status por lá.
-const AVANCO_AUTOMATICO = true;
+// O status do pedido é alterado pela loja no painel (painel.php).
+// Para testar sem o painel, coloque true: o status avança sozinho a cada N segundos.
+const AVANCO_AUTOMATICO = false;
 const SEGUNDOS_POR_ETAPA = 20;
 
 header('Content-Type: application/json; charset=utf-8');

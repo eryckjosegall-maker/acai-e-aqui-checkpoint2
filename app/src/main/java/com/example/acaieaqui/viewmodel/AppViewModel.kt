@@ -4,9 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.acaieaqui.data.AcaiRepository
+import com.example.acaieaqui.data.local.SessaoLocal
 import com.example.acaieaqui.model.Complemento
 import com.example.acaieaqui.model.DadosEntrega
 import com.example.acaieaqui.model.ItemCarrinho
@@ -15,6 +17,7 @@ import com.example.acaieaqui.model.Produto
 import com.example.acaieaqui.model.StatusPedido
 import com.example.acaieaqui.model.Tamanho
 import com.example.acaieaqui.model.Usuario
+import com.example.acaieaqui.notificacao.NotificacaoPedido
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -26,14 +29,24 @@ sealed interface EstadoProdutos {
     data class Erro(val mensagem: String) : EstadoProdutos
 }
 
+/** Estados do histórico de pedidos. */
+sealed interface EstadoHistorico {
+    data object Carregando : EstadoHistorico
+    data class Sucesso(val pedidos: List<Pedido>) : EstadoHistorico
+    data class Erro(val mensagem: String) : EstadoHistorico
+}
+
 /**
  * Estado compartilhado do app.
  *  - Produtos, login/cadastro e pedidos: vêm da API (banco MySQL no back-end).
+ *  - Usuário logado e último pedido: também salvos no celular (SessaoLocal),
+ *    para continuarem disponíveis depois que o app é fechado.
  *  - Carrinho: fica em memória até o pedido ser enviado.
  */
-class AppViewModel(
-    private val repositorio: AcaiRepository = AcaiRepository()
-) : ViewModel() {
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repositorio = AcaiRepository()
+    private val sessao = SessaoLocal(application)
 
     companion object {
         /** Só para mostrar a prévia; o valor final vem do servidor. */
@@ -87,6 +100,7 @@ class AppViewModel(
             resultado
                 .onSuccess {
                     usuarioLogado = it
+                    sessao.salvarUsuario(it)   // continua logado ao reabrir o app
                     aoTerminar(null)
                 }
                 .onFailure { aoTerminar(it.message ?: "Erro ao entrar.") }
@@ -95,10 +109,12 @@ class AppViewModel(
 
     fun sair() {
         jobAcompanhamento?.cancel()
+        sessao.limpar()
         usuarioLogado = null
         carrinho.clear()
         pedidoAtual = null
         erroAcompanhamento = null
+        estadoHistorico = EstadoHistorico.Carregando
     }
 
     // ---------- Carrinho (RF02 e RF03) ----------
@@ -156,6 +172,9 @@ class AppViewModel(
     var enviandoPedido by mutableStateOf(false)
         private set
 
+    var cancelando by mutableStateOf(false)
+        private set
+
     /** Mensagem quando a última consulta de status falhou (ex: servidor fora do ar). */
     var erroAcompanhamento by mutableStateOf<String?>(null)
         private set
@@ -182,42 +201,100 @@ class AppViewModel(
             enviandoPedido = false
             resultado
                 .onSuccess { pedido ->
-                    pedidoAtual = pedido
                     carrinho.clear()
-                    erroAcompanhamento = null
-                    acompanharStatus()
+                    abrirPedido(pedido)
                     aoTerminar(null)
                 }
                 .onFailure { aoTerminar(it.message ?: "Erro ao enviar o pedido.") }
         }
     }
 
-    /** Consulta o status no servidor a cada 5 segundos até o pedido ser entregue. */
+    /** Mostra um pedido no acompanhamento (novo ou escolhido no histórico). */
+    fun abrirPedido(pedido: Pedido) {
+        pedidoAtual = pedido
+        erroAcompanhamento = null
+        sessao.salvarUltimoPedido(pedido.numero)
+        acompanharStatus()
+    }
+
+    /** Consulta o status no servidor a cada 5 segundos até o pedido ser entregue ou cancelado. */
     private fun acompanharStatus() {
         jobAcompanhamento?.cancel()
         jobAcompanhamento = viewModelScope.launch {
-            while (pedidoAtual != null && pedidoAtual?.status != StatusPedido.ENTREGUE) {
+            while (pedidoAtual?.status?.finalizado == false) {
                 delay(INTERVALO_STATUS_MS)
                 atualizarStatus()
             }
         }
     }
 
-    /** Também usado pelo botão "Atualizar" da tela de acompanhamento. */
+    /** Também usado pelo botão "Atualizar agora" da tela de acompanhamento. */
     fun atualizarStatusAgora() {
         viewModelScope.launch { atualizarStatus() }
     }
 
     private suspend fun atualizarStatus() {
         val pedido = pedidoAtual ?: return
-        repositorio.consultarStatus(pedido.numero)
-            .onSuccess { status ->
+        repositorio.consultarPedido(pedido.numero)
+            .onSuccess { atualizado ->
                 // confere se o usuário não saiu nem trocou de pedido durante a requisição
-                if (pedidoAtual?.numero == pedido.numero) {
-                    pedidoAtual = pedidoAtual?.copy(status = status)
-                }
+                if (pedidoAtual?.numero != pedido.numero) return@onSuccess
+                val statusAnterior = pedidoAtual?.status
+                pedidoAtual = atualizado
                 erroAcompanhamento = null
+                if (atualizado.status != statusAnterior) {
+                    NotificacaoPedido.mostrar(getApplication<Application>(), atualizado)
+                }
             }
             .onFailure { erroAcompanhamento = it.message }
+    }
+
+    /** PUT pedidos.php?id=N — só é aceito pelo servidor enquanto o pedido está "Recebido". */
+    fun cancelarPedido(aoTerminar: (String?) -> Unit) {
+        val usuario = usuarioLogado
+        val pedido = pedidoAtual
+        if (usuario == null || pedido == null || cancelando) return
+        cancelando = true
+        viewModelScope.launch {
+            val resultado = repositorio.cancelarPedido(pedido.numero, usuario.id)
+            cancelando = false
+            resultado
+                .onSuccess {
+                    pedidoAtual = it
+                    jobAcompanhamento?.cancel()
+                    aoTerminar(null)
+                }
+                .onFailure {
+                    // ex.: a loja começou a preparar antes do clique -> busca o status real
+                    atualizarStatus()
+                    aoTerminar(it.message ?: "Não foi possível cancelar o pedido.")
+                }
+        }
+    }
+
+    // ---------- Histórico de pedidos ----------
+    var estadoHistorico by mutableStateOf<EstadoHistorico>(EstadoHistorico.Carregando)
+        private set
+
+    fun carregarHistorico() {
+        val usuario = usuarioLogado ?: return
+        estadoHistorico = EstadoHistorico.Carregando
+        viewModelScope.launch {
+            repositorio.listarPedidos(usuario.id)
+                .onSuccess { estadoHistorico = EstadoHistorico.Sucesso(it) }
+                .onFailure { estadoHistorico = EstadoHistorico.Erro(it.message ?: "Erro ao carregar pedidos.") }
+        }
+    }
+
+    // ---------- Reabertura do app ----------
+    init {
+        // Recupera a sessão salva no celular e, se houver, o último pedido (direto do servidor)
+        usuarioLogado = sessao.lerUsuario()
+        val ultimoPedido = sessao.lerUltimoPedido()
+        if (usuarioLogado != null && ultimoPedido != null) {
+            viewModelScope.launch {
+                repositorio.consultarPedido(ultimoPedido).onSuccess { pedidoAtual = it; acompanharStatus() }
+            }
+        }
     }
 }

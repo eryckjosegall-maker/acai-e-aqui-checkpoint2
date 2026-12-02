@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -61,6 +62,7 @@ fun HomeScreen(
     onProdutoClick: (Int) -> Unit,
     onCarrinhoClick: () -> Unit,
     onAcompanharClick: () -> Unit,
+    onHistoricoClick: () -> Unit,
     onSair: () -> Unit
 ) {
     var busca by rememberSaveable { mutableStateOf("") }
@@ -97,6 +99,9 @@ fun HomeScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onHistoricoClick) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Meus pedidos")
+                    }
                     IconButton(onClick = onCarrinhoClick) {
                         BadgedBox(badge = { if (quantidade > 0) Badge { Text("$quantidade") } }) {
                             Icon(Icons.Default.ShoppingCart, contentDescription = "Carrinho")

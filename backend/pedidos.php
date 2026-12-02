@@ -1,7 +1,9 @@
 <?php
 /**
- * POST /pedidos.php        (RF04) registra um pedido
- * GET  /pedidos.php?id=N   (RF05) consulta o status de um pedido
+ * POST /pedidos.php                 (RF04) registra um pedido
+ * GET  /pedidos.php?id=N            (RF05) consulta um pedido (status, itens e entrega)
+ * GET  /pedidos.php?usuario_id=N           histórico de pedidos do cliente
+ * PUT  /pedidos.php?id=N                   cancela o pedido (só enquanto "RECEBIDO")
  *
  * O preço é sempre recalculado aqui, com os valores do banco:
  * o app envia só os IDs (produto, tamanho, complementos) e a quantidade.
@@ -18,10 +20,17 @@ switch ($_SERVER['REQUEST_METHOD']) {
         criarPedido($pdo, lerJson());
         break;
     case 'GET':
-        consultarPedido($pdo, (int)($_GET['id'] ?? 0));
+        if (isset($_GET['usuario_id'])) {
+            listarPedidos($pdo, (int)$_GET['usuario_id']);
+        } else {
+            consultarPedido($pdo, (int)($_GET['id'] ?? 0));
+        }
+        break;
+    case 'PUT':
+        cancelarPedido($pdo, (int)($_GET['id'] ?? 0), lerJson());
         break;
     default:
-        responderErro(405, 'Use GET ou POST neste endpoint.');
+        responderErro(405, 'Use GET, POST ou PUT neste endpoint.');
 }
 
 function criarPedido(PDO $pdo, array $dados): void
@@ -42,12 +51,7 @@ function criarPedido(PDO $pdo, array $dados): void
     if (!is_array($itens) || count($itens) === 0) {
         responderErro(400, 'O pedido precisa ter ao menos um item.');
     }
-
-    $usuario = $pdo->prepare('SELECT id FROM usuarios WHERE id = ?');
-    $usuario->execute([$usuarioId]);
-    if (!$usuario->fetch()) {
-        responderErro(400, 'Usuário não encontrado. Faça login novamente.');
-    }
+    exigirUsuario($pdo, $usuarioId);
 
     // ---- Confere cada item e calcula o preço com os valores do banco ----
     $buscaTamanho = $pdo->prepare(
@@ -63,9 +67,9 @@ function criarPedido(PDO $pdo, array $dados): void
         $produtoId = (int)($item['produto_id'] ?? 0);
         $tamanhoId = (int)($item['tamanho_id'] ?? 0);
         $quantidade = (int)($item['quantidade'] ?? 0);
-        $complementos = array_map('intval', (array)($item['complementos'] ?? []));
+        $complementos = array_values(array_unique(array_map('intval', (array)($item['complementos'] ?? []))));
 
-        if ($quantidade < 1) responderErro(400, 'Quantidade inválida.');
+        if ($quantidade < 1 || $quantidade > 50) responderErro(400, 'Quantidade inválida.');
 
         $buscaTamanho->execute([$tamanhoId, $produtoId]);
         $tamanho = $buscaTamanho->fetch();
@@ -149,31 +153,121 @@ function consultarPedido(PDO $pdo, int $id): void
     responder(200, $pedido);
 }
 
+function listarPedidos(PDO $pdo, int $usuarioId): void
+{
+    exigirUsuario($pdo, $usuarioId);
+    $busca = $pdo->prepare('SELECT id FROM pedidos WHERE usuario_id = ? ORDER BY id DESC LIMIT 50');
+    $busca->execute([$usuarioId]);
+
+    $pedidos = [];
+    foreach ($busca->fetchAll() as $linha) {
+        $pedido = buscarPedido($pdo, (int)$linha['id']);
+        $pedidos[] = AVANCO_AUTOMATICO ? avancarStatus($pdo, $pedido) : $pedido;
+    }
+    responder(200, $pedidos);   // lista vazia [] quando o cliente ainda não fez pedidos
+}
+
+/** Corpo: {"usuario_id": 1, "status": "CANCELADO"} */
+function cancelarPedido(PDO $pdo, int $id, array $dados): void
+{
+    if ($id <= 0) responderErro(400, 'Informe o id do pedido: pedidos.php?id=1001');
+    if (texto($dados, 'status') !== 'CANCELADO') {
+        responderErro(400, 'O cliente só pode alterar o pedido para CANCELADO.');
+    }
+
+    $pedido = buscarPedido($pdo, $id);
+    if (!$pedido) responderErro(404, 'Pedido não encontrado.');
+
+    $dono = $pdo->prepare('SELECT usuario_id FROM pedidos WHERE id = ?');
+    $dono->execute([$id]);
+    if ((int)$dono->fetchColumn() !== (int)($dados['usuario_id'] ?? 0)) {
+        responderErro(403, 'Este pedido não pertence a você.');
+    }
+
+    if (AVANCO_AUTOMATICO) $pedido = avancarStatus($pdo, $pedido);
+    if ($pedido['status'] !== 'RECEBIDO') {
+        responderErro(409, 'O pedido já está em preparo e não pode mais ser cancelado.');
+    }
+
+    $pdo->prepare('UPDATE pedidos SET status = ? WHERE id = ?')->execute(['CANCELADO', $id]);
+    responder(200, buscarPedido($pdo, $id));
+}
+
+function exigirUsuario(PDO $pdo, int $usuarioId): void
+{
+    $usuario = $pdo->prepare('SELECT id FROM usuarios WHERE id = ?');
+    $usuario->execute([$usuarioId]);
+    if (!$usuario->fetch()) {
+        responderErro(400, 'Usuário não encontrado. Faça login novamente.');
+    }
+}
+
+/** Monta o pedido completo: valores, status, dados de entrega e itens com seus complementos. */
 function buscarPedido(PDO $pdo, int $id): ?array
 {
-    $busca = $pdo->prepare(
-        'SELECT id, status, subtotal, taxa_entrega, total, criado_em FROM pedidos WHERE id = ?'
-    );
+    $busca = $pdo->prepare('SELECT * FROM pedidos WHERE id = ?');
     $busca->execute([$id]);
-    $linha = $busca->fetch();
-    if (!$linha) return null;
+    $p = $busca->fetch();
+    if (!$p) return null;
+
+    $itens = $pdo->prepare(
+        'SELECT i.id, pr.nome AS produto, t.nome AS tamanho, i.quantidade, i.preco_unitario
+           FROM pedido_itens i
+           JOIN produtos pr ON pr.id = i.produto_id
+           JOIN tamanhos t ON t.id = i.tamanho_id
+          WHERE i.pedido_id = ?
+          ORDER BY i.id'
+    );
+    $itens->execute([$id]);
+    $complementos = $pdo->prepare(
+        'SELECT c.nome FROM pedido_item_complementos ic
+           JOIN complementos c ON c.id = ic.complemento_id
+          WHERE ic.pedido_item_id = ?
+          ORDER BY c.id'
+    );
+
+    $listaItens = [];
+    foreach ($itens->fetchAll() as $i) {
+        $complementos->execute([$i['id']]);
+        $listaItens[] = [
+            'produto' => $i['produto'],
+            'tamanho' => $i['tamanho'],
+            'quantidade' => (int)$i['quantidade'],
+            'preco_unitario' => (float)$i['preco_unitario'],
+            'total' => round((float)$i['preco_unitario'] * (int)$i['quantidade'], 2),
+            'complementos' => $complementos->fetchAll(PDO::FETCH_COLUMN),
+        ];
+    }
 
     return [
-        'id' => (int)$linha['id'],
-        'status' => $linha['status'],
-        'subtotal' => (float)$linha['subtotal'],
-        'taxa_entrega' => (float)$linha['taxa_entrega'],
-        'total' => (float)$linha['total'],
-        'criado_em' => $linha['criado_em'],
+        'id' => (int)$p['id'],
+        'status' => $p['status'],
+        'subtotal' => (float)$p['subtotal'],
+        'taxa_entrega' => (float)$p['taxa_entrega'],
+        'total' => (float)$p['total'],
+        'criado_em' => $p['criado_em'],
+        'entrega' => [
+            'nome' => $p['nome_cliente'],
+            'telefone' => $p['telefone'],
+            'rua' => $p['rua'],
+            'numero' => $p['numero'],
+            'bairro' => $p['bairro'],
+            'complemento' => $p['complemento'],
+            'pagamento' => $p['pagamento'],
+            'observacao' => $p['observacao'],
+        ],
+        'itens' => $listaItens,
     ];
 }
 
-/** Simulação da cozinha: calcula a etapa pelo tempo desde a criação e salva no banco. */
+/** Simulação opcional da cozinha: calcula a etapa pelo tempo desde a criação e salva no banco. */
 function avancarStatus(PDO $pdo, array $pedido): array
 {
+    $etapaAtual = array_search($pedido['status'], ETAPAS, true);
+    if ($etapaAtual === false) return $pedido;   // CANCELADO não avança
+
     $segundos = time() - strtotime($pedido['criado_em']);
     $etapaPeloTempo = min(intdiv(max($segundos, 0), SEGUNDOS_POR_ETAPA), count(ETAPAS) - 1);
-    $etapaAtual = (int)array_search($pedido['status'], ETAPAS, true);
 
     if ($etapaPeloTempo > $etapaAtual) {
         $pedido['status'] = ETAPAS[$etapaPeloTempo];

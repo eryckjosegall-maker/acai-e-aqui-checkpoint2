@@ -76,16 +76,35 @@ enum class StatusPedido(val titulo: String, val descricao: String, val emoji: St
     RECEBIDO("Pedido recebido", "Recebemos o seu pedido.", "📥"),
     EM_PREPARO("Em preparo", "Estamos montando o seu açaí.", "🍇"),
     SAIU_PARA_ENTREGA("Saiu para entrega", "O entregador está a caminho.", "🛵"),
-    ENTREGUE("Entregue", "Bom apetite!", "✅")
+    ENTREGUE("Entregue", "Bom apetite!", "✅"),
+    CANCELADO("Pedido cancelado", "Este pedido foi cancelado.", "❌");
+
+    /** Etapas normais do pedido (sem o cancelamento), usadas na linha do tempo. */
+    companion object {
+        val etapas = listOf(RECEBIDO, EM_PREPARO, SAIU_PARA_ENTREGA, ENTREGUE)
+    }
+
+    val finalizado: Boolean get() = this == ENTREGUE || this == CANCELADO
 }
+
+// Item de um pedido já gravado no servidor (nomes e valores vêm da API)
+data class ItemPedido(
+    val produto: String,
+    val tamanho: String,
+    val quantidade: Int,
+    val complementos: List<String>,
+    val total: Double
+)
 
 data class Pedido(
     val numero: Int,
-    val itens: List<ItemCarrinho>,
+    val itens: List<ItemPedido>,
     val entrega: DadosEntrega,
     val subtotal: Double,
     val taxaEntrega: Double,
-    val status: StatusPedido
+    val status: StatusPedido,
+    val criadoEm: String          // "2026-11-30 19:53:08"
 ) {
     val total: Double get() = subtotal + taxaEntrega
+    val podeCancelar: Boolean get() = status == StatusPedido.RECEBIDO
 }

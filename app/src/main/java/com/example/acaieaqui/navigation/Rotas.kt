@@ -7,6 +7,7 @@ object Rotas {
     const val CARRINHO = "carrinho"
     const val FINALIZACAO = "finalizacao"
     const val ACOMPANHAMENTO = "acompanhamento"
+    const val HISTORICO = "historico"
 
     fun detalhes(produtoId: Int) = "detalhes/$produtoId"
 }

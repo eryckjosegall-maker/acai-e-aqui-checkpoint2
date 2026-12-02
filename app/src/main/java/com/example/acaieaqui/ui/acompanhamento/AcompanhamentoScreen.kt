@@ -1,5 +1,6 @@
 package com.example.acaieaqui.ui.acompanhamento
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,9 +20,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,11 +35,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +53,7 @@ import com.example.acaieaqui.model.Pedido
 import com.example.acaieaqui.model.StatusPedido
 import com.example.acaieaqui.ui.components.LinhaValor
 import com.example.acaieaqui.ui.components.TelaVazia
+import com.example.acaieaqui.ui.components.paraDataHora
 import com.example.acaieaqui.ui.components.paraReal
 import com.example.acaieaqui.viewmodel.AppViewModel
 
@@ -50,17 +61,21 @@ import com.example.acaieaqui.viewmodel.AppViewModel
 @Composable
 fun AcompanhamentoScreen(
     viewModel: AppViewModel,
+    onVoltar: () -> Unit,
     onVoltarInicio: () -> Unit
 ) {
     val pedido = viewModel.pedidoAtual
+    val context = LocalContext.current
+    var confirmarCancelamento by rememberSaveable { mutableStateOf(false) }
+    var erroCancelamento by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (pedido != null) "Pedido #${pedido.numero}" else "Meu pedido") },
                 navigationIcon = {
-                    IconButton(onClick = onVoltarInicio) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar ao início")
+                    IconButton(onClick = onVoltar) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
                     }
                 }
             )
@@ -85,39 +100,92 @@ fun AcompanhamentoScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 CartaoStatus(pedido)
-                LinhaDoTempo(pedido.status)
+                if (pedido.status != StatusPedido.CANCELADO) {
+                    LinhaDoTempo(pedido.status)
+                }
                 CartaoResumo(pedido)
 
                 val erro = viewModel.erroAcompanhamento
-                if (erro != null) {
-                    Text(
+                when {
+                    erro != null -> Text(
                         "Não foi possível atualizar o status: $erro",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
-                } else {
-                    Text(
-                        "O status é consultado no servidor a cada 5 segundos.",
+                    !pedido.status.finalizado -> Text(
+                        "O status é consultado no servidor a cada 5 segundos. " +
+                            "Você também recebe uma notificação quando ele mudar.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                OutlinedButton(onClick = { viewModel.atualizarStatusAgora() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Atualizar agora")
+
+                if (!pedido.status.finalizado) {
+                    OutlinedButton(onClick = { viewModel.atualizarStatusAgora() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Atualizar agora")
+                    }
                 }
+
+                // Cancelar: só enquanto a loja ainda não começou a preparar
+                if (pedido.podeCancelar) {
+                    erroCancelamento?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { confirmarCancelamento = true },
+                        enabled = !viewModel.cancelando,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (viewModel.cancelando) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Cancelar pedido")
+                        }
+                    }
+                }
+
                 Button(onClick = onVoltarInicio, modifier = Modifier.fillMaxWidth()) {
                     Text("Voltar ao início")
                 }
             }
         }
     }
+
+    // Confirmação antes de uma ação que não pode ser desfeita
+    if (confirmarCancelamento && pedido != null) {
+        AlertDialog(
+            onDismissRequest = { confirmarCancelamento = false },
+            title = { Text("Cancelar o pedido #${pedido.numero}?") },
+            text = { Text("Essa ação não pode ser desfeita.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmarCancelamento = false
+                    erroCancelamento = null
+                    viewModel.cancelarPedido { erro ->
+                        if (erro == null) {
+                            Toast.makeText(context, "Pedido cancelado", Toast.LENGTH_SHORT).show()
+                        } else {
+                            erroCancelamento = erro
+                        }
+                    }
+                }) { Text("Sim, cancelar", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmarCancelamento = false }) { Text("Não") }
+            }
+        )
+    }
 }
 
 @Composable
 private fun CartaoStatus(pedido: Pedido) {
-    val progresso = (pedido.status.ordinal + 1f) / StatusPedido.entries.size
+    val cancelado = pedido.status == StatusPedido.CANCELADO
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        colors = CardDefaults.cardColors(
+            containerColor = if (cancelado) MaterialTheme.colorScheme.errorContainer
+            else MaterialTheme.colorScheme.primaryContainer
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(pedido.status.emoji, fontSize = 40.sp)
@@ -127,23 +195,31 @@ private fun CartaoStatus(pedido: Pedido) {
                 fontWeight = FontWeight.Bold
             )
             Text(pedido.status.descricao, style = MaterialTheme.typography.bodyMedium)
-            LinearProgressIndicator(
-                progress = { progresso },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!cancelado) {
+                val etapas = StatusPedido.etapas
+                val progresso = (etapas.indexOf(pedido.status) + 1f) / etapas.size
+                LinearProgressIndicator(
+                    progress = { progresso },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (pedido.criadoEm.isNotBlank()) {
+                Text("Feito em ${pedido.criadoEm.paraDataHora()}", style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
 
 @Composable
 private fun LinhaDoTempo(statusAtual: StatusPedido) {
-    val etapas = StatusPedido.entries
+    val etapas = StatusPedido.etapas
+    val atual = etapas.indexOf(statusAtual)
     val corAtiva = MaterialTheme.colorScheme.primary
     val corInativa = MaterialTheme.colorScheme.outlineVariant
 
     Column {
         etapas.forEachIndexed { indice, etapa ->
-            val concluida = indice <= statusAtual.ordinal
+            val concluida = indice <= atual
             val ultima = indice == etapas.lastIndex
 
             Row(modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -169,7 +245,7 @@ private fun LinhaDoTempo(statusAtual: StatusPedido) {
                             modifier = Modifier
                                 .width(2.dp)
                                 .weight(1f)
-                                .background(if (indice < statusAtual.ordinal) corAtiva else corInativa)
+                                .background(if (indice < atual) corAtiva else corInativa)
                         )
                     }
                 }
@@ -178,7 +254,7 @@ private fun LinhaDoTempo(statusAtual: StatusPedido) {
                     Text(
                         etapa.titulo,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (indice == statusAtual.ordinal) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (indice == atual) FontWeight.Bold else FontWeight.Normal
                     )
                     Text(etapa.descricao, style = MaterialTheme.typography.bodySmall)
                 }
@@ -200,10 +276,10 @@ private fun CartaoResumo(pedido: Pedido) {
             Text("Resumo do pedido", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             pedido.itens.forEach {
-                LinhaValor("${it.quantidade}x ${it.produto.nome} (${it.tamanho.nome})", it.total.paraReal())
+                LinhaValor("${it.quantidade}x ${it.produto} (${it.tamanho})", it.total.paraReal())
                 if (it.complementos.isNotEmpty()) {
                     Text(
-                        "   " + it.complementos.joinToString(", ") { c -> c.nome },
+                        "   " + it.complementos.joinToString(", "),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

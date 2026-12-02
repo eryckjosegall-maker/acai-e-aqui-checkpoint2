@@ -3,6 +3,7 @@ package com.example.acaieaqui.data.remote
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Query
 
 /**
@@ -26,7 +27,15 @@ interface AcaiApi {
     @POST("pedidos.php")
     suspend fun criarPedido(@Body corpo: PedidoRequest): PedidoResponse
 
-    // RF05 - acompanhar status
+    // RF05 - acompanhar status (pedido completo)
     @GET("pedidos.php")
     suspend fun consultarPedido(@Query("id") id: Int): PedidoResponse
+
+    // Histórico de pedidos do cliente
+    @GET("pedidos.php")
+    suspend fun listarPedidos(@Query("usuario_id") usuarioId: Int): List<PedidoResponse>
+
+    // Cancelamento (altera o status no banco para CANCELADO)
+    @PUT("pedidos.php")
+    suspend fun cancelarPedido(@Query("id") id: Int, @Body corpo: CancelarRequest): PedidoResponse
 }
